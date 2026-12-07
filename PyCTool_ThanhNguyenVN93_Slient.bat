@@ -9,7 +9,11 @@ color 0A
 net session >nul 2>&1
 if %errorlevel% neq 0 (
     echo Dang yeu cau quyen Administrator...
-    powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
+    if "%~1"=="" (
+        powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
+    ) else (
+        powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -ArgumentList '%*' -Verb RunAs"
+    )
     exit /b
 )
 
@@ -50,6 +54,13 @@ if "%IS_LEGACY_WIN%"=="1" (
 )
 
 :: ==========================================================
+:: 2b. TU DONG DAT DNS 1.1.1.1 / 8.8.8.8 & CHAN IPV6
+:: ==========================================================
+call :AUTO_NETWORK_SETUP
+
+if /i "%~1"=="--resume" goto INSTALL_ALL
+
+:: ==========================================================
 :: MENU CHINH (2 CHE DO: FULL / TUY CHON)
 :: ==========================================================
 :MAIN_MENU
@@ -61,6 +72,7 @@ echo            TOOL CAI DAT PHAN MEM CO BAN SILENT
 echo ============================================================
 echo  He dieu hanh : %OS_NAME% (%ARCH%)
 echo  WinGet       : %WINGET_STATUS%
+echo  Mang / DNS   : %AUTO_NET_STATUS%
 echo ============================================================
 echo.
 echo  [1] Cai FULL COMBO (Tat ca app ^& runtime + don rac)
@@ -69,16 +81,20 @@ echo  [3] Cap nhat tat ca ung dung (winget upgrade --all)
 if "%IS_LEGACY_WIN%"=="1" (
 echo  [4] Cai Ban Va Win 7 (KB3140245 TLS1.2 + KB4474419 SHA-2 + .NET 4.8)
 )
+echo  [5] Tuy chinh DNS ^& Mang (AdGuard, Google, DHCP, IPv6)
+echo  [6] Bat .NET Framework 3.5 (DISM NetFx3)
 echo  [0] Thoat
 echo.
 echo ============================================================
 set "mchoice="
 set /p "mchoice=Nhap lua chon cua ban: "
 
-if "%mchoice%"=="1" goto CONFIRM_FULL
+if "%mchoice%"=="1" goto INSTALL_ALL
 if "%mchoice%"=="2" goto CUSTOM_MENU
 if "%mchoice%"=="3" goto UPGRADE_ALL
 if "%mchoice%"=="4" if "%IS_LEGACY_WIN%"=="1" (call :WIN7_PREPARE & pause & goto MAIN_MENU)
+if "%mchoice%"=="5" goto DNS_MENU
+if "%mchoice%"=="6" (call :ENABLE_NET35 & pause & goto MAIN_MENU)
 if "%mchoice%"=="0" goto EXIT_SCRIPT
 
 echo [!] Lua chon khong hop le.
@@ -610,24 +626,25 @@ echo ============================================================
 if "%IS_LEGACY_WIN%"=="1" (
     wmic qfe get HotFixID 2>nul | findstr /i "3140245" >nul 2>&1
     if errorlevel 1 (
-        reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\RunOnce" /v "PyCTool_Resume" /t REG_SZ /d "\"%~f0\"" /f >nul 2>&1
+        reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\RunOnce" /v "PyCTool_Resume" /t REG_SZ /d "cmd /c start \"\" \"%~f0\" --resume" /f >nul 2>&1
         call :WIN7_PREPARE
     )
 )
 call :INSTALL "VideoLAN.VLC" "VLC Media Player"
 call :INSTALL "Notepad++.Notepad++" "Notepad++"
 if "%IS_LEGACY_WIN%"=="0" call :INSTALL "Mozilla.Firefox" "Mozilla Firefox"
-call :INSTALL "7zip.7zip" "7-Zip"
 call :INSTALL_SUPERMIUM
 call :INSTALL "SumatraPDF.SumatraPDF" "SumatraPDF"
 call :INSTALL "voidtools.Everything" "Everything Search"
 call :INSTALL_VCPP
+call :ENABLE_NET35
 call :INSTALL_DOTNET
 call :INSTALL_DIRECTX
 call :INSTALL "Telegram.TelegramDesktop" "Telegram Desktop"
 call :INSTALL "ShareX.ShareX" "ShareX"
 call :INSTALL_VN_FONTS
 call :INSTALL_TRIKEY
+call :INSTALL_WINCLEAN_7ZIP
 call :CLEANUP_DOWNLOADS
 
 echo.
@@ -650,6 +667,207 @@ if "%IS_LEGACY_WIN%"=="1" (
 call :CLEANUP_DOWNLOADS
 pause
 goto MAIN_MENU
+
+:: ==========================================================
+:: TIEN ICH MANG & DNS (TUONG THICH WIN 7 - WIN 10/11)
+:: ==========================================================
+:AUTO_NETWORK_SETUP
+echo [AUTO] Dang dat DNS 1.1.1.1 / 8.8.8.8 va chan IPv6...
+call :DNS_SET_SILENT "1.1.1.1" "8.8.8.8"
+reg add "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters" /v DisabledComponents /t REG_DWORD /d 255 /f >nul 2>&1
+set "AUTO_NET_STATUS=DNS 1.1.1.1 / 8.8.8.8 + Da chan IPv6"
+echo [NET] Auto setup DNS 1.1.1.1 / 8.8.8.8 and Disabled IPv6 (0xff) >> "%LOG_FILE%" 2>&1
+exit /b
+
+:DNS_MENU
+cls
+echo.
+echo ============================================================
+echo           TUY CHINH DNS ^& MANG (WIN 7 - WIN 10/11)
+echo ============================================================
+echo  Trang thai   : %AUTO_NET_STATUS%
+echo ============================================================
+echo.
+echo  [1] Flush DNS ^& Renew IP
+echo  [2] DNS Cloudflare        (1.1.1.1 / 1.0.0.1)
+echo  [3] DNS AdGuard (Chan QC) (94.140.14.14 / 94.140.15.15)
+echo  [4] DNS Google            (8.8.8.8 / 8.8.4.4)
+echo  [5] DNS Cloudflare+Google (1.1.1.1 / 8.8.8.8)
+echo  [6] Khoi phuc DNS mac dinh (DHCP tu dong)
+echo  [7] Tat IPv6              (Registry DisabledComponents=0xff)
+echo  [8] Bat lai IPv6          (Xoa DisabledComponents)
+echo  [9] Xem trang thai mang   (IPv4, DNS, IPv6)
+echo  [R] Reset Winsock ^& TCP/IP (Sua loi mang cung dau)
+echo  [C] Combo 1-Click         (Flush DNS + AdGuard + Tat IPv6)
+echo  [0] Quay lai Menu chinh
+echo.
+echo ============================================================
+set "dchoice="
+set /p "dchoice=Nhap lua chon cua ban: "
+
+if /i "%dchoice%"=="1" (call :NET_FLUSH & pause & goto DNS_MENU)
+if /i "%dchoice%"=="2" (call :DNS_SET "1.1.1.1" "1.0.0.1" "Cloudflare" & pause & goto DNS_MENU)
+if /i "%dchoice%"=="3" (call :DNS_SET "94.140.14.14" "94.140.15.15" "AdGuard" & pause & goto DNS_MENU)
+if /i "%dchoice%"=="4" (call :DNS_SET "8.8.8.8" "8.8.4.4" "Google" & pause & goto DNS_MENU)
+if /i "%dchoice%"=="5" (call :DNS_SET "1.1.1.1" "8.8.8.8" "Cloudflare + Google" & pause & goto DNS_MENU)
+if /i "%dchoice%"=="6" (call :DNS_DHCP & pause & goto DNS_MENU)
+if /i "%dchoice%"=="7" (call :IPV6_DISABLE & pause & goto DNS_MENU)
+if /i "%dchoice%"=="8" (call :IPV6_ENABLE & pause & goto DNS_MENU)
+if /i "%dchoice%"=="9" (call :NET_STATUS & pause & goto DNS_MENU)
+if /i "%dchoice%"=="R" (call :NET_RESET & pause & goto DNS_MENU)
+if /i "%dchoice%"=="C" (call :DNS_COMBO & pause & goto DNS_MENU)
+if "%dchoice%"=="0" goto MAIN_MENU
+
+echo [!] Lua chon khong hop le.
+timeout /t 2 >nul
+goto DNS_MENU
+
+:DNS_SET_SILENT
+set "D1=%~1"
+set "D2=%~2"
+for /f "tokens=1,2,3*" %%A in ('netsh interface show interface ^| findstr /i "Connected"') do (
+    if not "%%D"=="" (
+        netsh interface ip set dns name="%%D" static %D1% primary >nul 2>&1
+        if not "%D2%"=="" netsh interface ip add dns name="%%D" %D2% index=2 >nul 2>&1
+    )
+)
+ipconfig /flushdns >nul 2>&1
+exit /b
+
+:DNS_SET
+set "D1=%~1"
+set "D2=%~2"
+set "DNAME=%~3"
+echo [*] Dang dat DNS %DNAME% (%D1% / %D2%) cho cac card mang dang ket noi...
+set "FOUND_NIC=0"
+for /f "tokens=1,2,3*" %%A in ('netsh interface show interface ^| findstr /i "Connected"') do (
+    if not "%%D"=="" (
+        set "FOUND_NIC=1"
+        echo     - Ap dung cho: %%D
+        netsh interface ip set dns name="%%D" static %D1% primary >nul 2>&1
+        if not "%D2%"=="" netsh interface ip add dns name="%%D" %D2% index=2 >nul 2>&1
+    )
+)
+if "%FOUND_NIC%"=="0" (
+    echo [!] Khong tim thay card mang nao dang Connected.
+) else (
+    ipconfig /flushdns >nul 2>&1
+    set "AUTO_NET_STATUS=DNS %DNAME% (%D1% / %D2%)"
+    echo [OK] Da doi DNS thanh cong va Flush DNS.
+    echo [NET] Changed DNS to %DNAME% (%D1% / %D2%) >> "%LOG_FILE%" 2>&1
+)
+exit /b
+
+:DNS_DHCP
+echo [*] Dang khoi phuc DNS mac dinh (DHCP) cho cac card mang dang ket noi...
+for /f "tokens=1,2,3*" %%A in ('netsh interface show interface ^| findstr /i "Connected"') do (
+    if not "%%D"=="" (
+        echo     - Khoi phuc cho: %%D
+        netsh interface ip set dns name="%%D" dhcp >nul 2>&1
+    )
+)
+ipconfig /flushdns >nul 2>&1
+set "AUTO_NET_STATUS=DNS Mac dinh (DHCP)"
+echo [OK] Da khoi phuc DNS DHCP thanh cong.
+echo [NET] Restored DNS to DHCP >> "%LOG_FILE%" 2>&1
+exit /b
+
+:NET_FLUSH
+echo [*] Dang thuc hien Release, Renew IP va Flush DNS...
+ipconfig /release >nul 2>&1
+ipconfig /renew >nul 2>&1
+ipconfig /flushdns
+echo [OK] Da hoan tat Flush DNS ^& Renew IP.
+echo [NET] Executed Flush DNS & Renew IP >> "%LOG_FILE%" 2>&1
+exit /b
+
+:IPV6_DISABLE
+echo [*] Dang tat IPv6 qua Registry (DisabledComponents = 0xff)...
+reg add "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters" /v DisabledComponents /t REG_DWORD /d 255 /f >nul 2>&1
+if %errorlevel% equ 0 (
+    echo [OK] Da tat IPv6. Luu y: Can khoi dong lai may de co hieu luc hoan toan.
+    echo [NET] Disabled IPv6 (0xff) >> "%LOG_FILE%" 2>&1
+) else (
+    echo [!] Loi khi ghi Registry.
+)
+exit /b
+
+:IPV6_ENABLE
+echo [*] Dang bat lai IPv6...
+reg delete "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters" /v DisabledComponents /f >nul 2>&1
+echo [OK] Da xoa cau hinh chan IPv6. Luu y: Can khoi dong lai may de co hieu luc hoan toan.
+echo [NET] Enabled IPv6 (deleted DisabledComponents) >> "%LOG_FILE%" 2>&1
+exit /b
+
+:NET_STATUS
+cls
+echo ============================================================
+echo                  TRANG THAI MANG HIEN TAI
+echo ============================================================
+echo --- Card mang dang ket noi ---
+netsh interface show interface | findstr /i "Connected"
+echo.
+echo --- Cau hinh IPv4 ^& DNS ---
+ipconfig /all | findstr /i /c:"adapter" /c:"IPv4" /c:"DNS Servers"
+echo.
+echo --- Trang thai IPv6 (Registry) ---
+reg query "HKLM\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters" /v DisabledComponents 2>nul || echo     IPv6 dang BAT (Mac dinh - Khong co key DisabledComponents)
+echo ============================================================
+exit /b
+
+:DNS_COMBO
+echo [*] Dang chay Combo 1-Click: Flush DNS + AdGuard + Tat IPv6...
+call :NET_FLUSH
+call :DNS_SET "94.140.14.14" "94.140.15.15" "AdGuard"
+call :IPV6_DISABLE
+set "AUTO_NET_STATUS=DNS AdGuard + Da chan IPv6"
+echo [OK] Hoan tat Combo 1-Click!
+exit /b
+
+:NET_RESET
+echo [*] Dang reset Winsock va TCP/IP...
+netsh winsock reset
+netsh int ip reset
+echo [OK] Da reset Winsock ^& TCP/IP. Vui long khoi dong lai may de hoan tat.
+echo [NET] Executed netsh winsock reset and int ip reset >> "%LOG_FILE%" 2>&1
+exit /b
+
+:ENABLE_NET35
+dism /online /get-featureinfo /featurename:NetFx3 2>nul | findstr /i "State : Enabled" >nul 2>&1
+if %errorlevel% equ 0 (
+    echo [OK] .NET Framework 3.5 da duoc bat san. Bo qua.
+    exit /b
+)
+echo [*] Dang bat .NET Framework 3.5 (NetFx3)...
+dism /online /enable-feature /featurename:NetFx3 /all /norestart
+if %errorlevel% equ 0 (
+    echo [OK] Da bat .NET Framework 3.5 thanh cong.
+    echo [SYS] Enabled .NET Framework 3.5 (NetFx3) >> "%LOG_FILE%" 2>&1
+) else (
+    echo [!] Khong the bat .NET 3.5 tu dong (co the can Windows Update hoac file ISO nguon).
+    echo [SYS] Failed to enable .NET 3.5 (errorlevel=%errorlevel%) >> "%LOG_FILE%" 2>&1
+)
+exit /b
+
+:INSTALL_WINCLEAN_7ZIP
+echo.
+echo ------------------------------------------------------------
+echo Dang cai dat WinClean 7-Zip (%ARCH%)...
+echo ------------------------------------------------------------
+set "W7Z_EXE=%TEMP%\WinClean7zSetup.exe"
+if "%ARCH%"=="64-bit" (
+    call :DOWNLOAD_FILE "https://github.com/ThanhNguyenVN93/WinClean-7Zip/releases/download/v1.0.0/WinClean7zSetup-Standalone-x64.exe" "%W7Z_EXE%"
+) else (
+    call :DOWNLOAD_FILE "https://github.com/ThanhNguyenVN93/WinClean-7Zip/releases/download/v1.0.0/WinClean7zSetup-Standalone-x86.exe" "%W7Z_EXE%"
+)
+if exist "%W7Z_EXE%" (
+    start /wait "" "%W7Z_EXE%" /S
+    del /f /q "%W7Z_EXE%" >nul 2>&1
+    echo [OK] Hoan tat WinClean 7-Zip.
+) else (
+    echo [!] Khong tai duoc WinClean 7-Zip.
+)
+exit /b
 
 :EXIT_SCRIPT
 echo Tam biet! - ThanhNguyenVN93
